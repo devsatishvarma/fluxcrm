@@ -7,8 +7,10 @@ x-app: &app
     - path: .env
       required: true
   environment:
-    MYSQL_HOST: database
-    MYSQL_PORT: "3306"
+    # Use the Compose database by default, but allow a deployment to point at
+    # an existing MySQL instance that already contains the CRM data.
+    MYSQL_HOST: ${MYSQL_HOST:-database}
+    MYSQL_PORT: ${MYSQL_PORT:-3306}
   restart: unless-stopped
 
 services:

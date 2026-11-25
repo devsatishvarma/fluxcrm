@@ -55,9 +55,10 @@ uv run python manage.py seed_synthetic_data
 uv run python manage.py runserver
 ```
 
-When running on the host, set `MYSQL_HOST=127.0.0.1` (the example file already
-uses the settings default). Inside Compose, the service overrides it to
-`database`.
+When running on the host, set `MYSQL_HOST=127.0.0.1`. Inside Compose, the
+example configuration uses the `database` service. To use an existing MySQL
+instance, set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and
+`MYSQL_PASSWORD` in `.env`; Compose passes those values through unchanged.
 
 ## Quality checks
 

@@ -90,6 +90,16 @@ def test_password_reset_stays_hidden_until_email_is_enabled(client):
     assert client.get(reverse("core:password_reset")).status_code == 404
 
 
+def test_root_uses_login_when_existing_users_are_present(client):
+    assert client.get(reverse("core:home")).url == reverse("core:setup")
+
+    complete_setup(client)
+
+    response = client.get(reverse("core:home"))
+    assert response.status_code == 302
+    assert response.url == f"{reverse('core:login')}?next=/"
+
+
 def test_active_user_can_log_in_and_disabled_user_cannot(client):
     complete_setup(client)
     _, standard = ensure_roles()
