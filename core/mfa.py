@@ -107,6 +107,7 @@ def confirm_totp_enrollment(*, user, token: str, request, request_id=""):
     device.confirmed = True
     device.save(update_fields=("confirmed",))
     backup_codes = _rotate_backup_codes(user)
+    request.session.cycle_key()
     otp_login(request, device)
     record_audit(
         actor=user,
@@ -129,6 +130,7 @@ def verify_mfa_token(*, user, token: str, request, request_id=""):
         raise ValidationError("Enter the authenticator or backup code.")
     for device in devices_for_user(user, confirmed=True):
         if device.verify_token(cleaned):
+            request.session.cycle_key()
             otp_login(request, device)
             record_audit(
                 actor=user,

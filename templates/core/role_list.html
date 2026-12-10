@@ -15,7 +15,13 @@
     <tbody>
       {% for role in roles %}
         <tr>
-          <td><a href="{% url 'core:role_edit' role.pk %}">{{ role.name }}</a></td>
+          <td>
+            {% if role.key == "SUPER_ADMIN" and not user.is_super_admin %}
+              {{ role.name }}
+            {% else %}
+              <a href="{% url 'core:role_edit' role.pk %}">{{ role.name }}</a>
+            {% endif %}
+          </td>
           <td>{{ role.scope_policy }}</td>
           <td>{{ role.grants_version }}</td>
         </tr>

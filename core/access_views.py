@@ -1,5 +1,7 @@
 """Teams, role grants, audit search, export, and administrator review."""
 
+import re
+
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
@@ -220,6 +222,8 @@ def role_edit(request: HttpRequest, role_id: int) -> HttpResponse:
     if denied:
         return denied
     role = get_object_or_404(Role, pk=role_id)
+    if role.key == "SUPER_ADMIN" and not request.user.is_super_admin:
+        return HttpResponse(status=403)
     error = ""
     if request.method == "POST":
         try:
@@ -305,6 +309,10 @@ def audit_list(request: HttpRequest) -> HttpResponse:
     events = visible_audit_events(request.user)
     object_type = str(request.GET.get("object_type") or "").strip()
     object_id = str(request.GET.get("object_id") or "").strip()
+    if object_type and not re.fullmatch(r"[a-z0-9_.]{1,64}", object_type):
+        return HttpResponse("That object type is not valid.", status=422)
+    if object_id and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", object_id):
+        return HttpResponse("That object id is not valid.", status=422)
     if object_type:
         events = events.filter(object_type=object_type)
     if object_id:

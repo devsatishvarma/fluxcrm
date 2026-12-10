@@ -434,3 +434,41 @@ def test_settings_menu_and_help(client):
     assert client.get(reverse("core:settings")).status_code == 200
     anonymous = client.__class__()
     assert anonymous.get(reverse("core:help")).status_code == 302
+
+
+def test_clear_mfa_confirmation_does_not_embed_a_name(client):
+    actor = make_user("ada", "SUPER_ADMIN")
+    person = make_user("riley", "SALES_EXECUTIVE")
+    User.objects.filter(pk=person.pk).update(
+        display_name="');alert(1);//<script>"
+    )
+    client.force_login(actor)
+    page = client.get(reverse("core:user_list"))
+    body = page.content.decode()
+    assert "onsubmit" not in body
+    assert "<script>alert" not in body
+    confirm = body.split("data-confirm", 1)[-1] if "data-confirm" in body else ""
+    assert "alert(1)" not in confirm
+
+
+def test_only_a_super_admin_can_edit_super_admin_grants(client):
+    admin = make_user("ada", "ADMIN")
+    owner = make_user("satish", "SUPER_ADMIN")
+    role = Role.objects.get(key="SUPER_ADMIN")
+    before = role.permissions
+    client.force_login(admin)
+    assert client.get(reverse("core:role_edit", args=[role.pk])).status_code == 403
+    assert client.post(reverse("core:role_edit", args=[role.pk]), {}).status_code == 403
+    role.refresh_from_db()
+    assert role.permissions == before
+    listing = client.get(reverse("core:roles")).content.decode()
+    assert f'href="{reverse("core:role_edit", args=[role.pk])}"' not in listing
+    client.force_login(owner)
+    assert client.get(reverse("core:role_edit", args=[role.pk])).status_code == 200
+
+
+def test_audit_filters_reject_unexpected_characters(client):
+    admin = make_user("ada", "ADMIN")
+    client.force_login(admin)
+    response = client.get(reverse("core:audit"), {"object_type": "<script>"})
+    assert response.status_code == 422

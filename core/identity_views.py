@@ -42,6 +42,7 @@ from core.notices import fail_with, failed, form_text, succeeded, validation_tex
 from core.policy import AccessDenied, allows, require_action, visible_user_ids
 from core.services import (
     SetupAlreadyCompleted,
+    client_ip,
     create_standard_user,
     is_throttled,
     issue_on_screen_password_reset_link,
@@ -85,19 +86,25 @@ def setup(request: HttpRequest) -> HttpResponse:
     return render(request, "core/setup.html", {"form": form})
 
 
+def _throttled(request, template, context):
+    response = render(request, template, context, status=429)
+    response["Retry-After"] = "900"
+    return response
+
+
 def login_view(request: HttpRequest) -> HttpResponse:
     if request.user.is_authenticated:
         return redirect("core:home")
     form = GlideLoginForm(request, data=request.POST or None)
     if request.method == "POST":
         username = request.POST.get("username", "")
-        if is_throttled("login", username):
+        address = client_ip(request)
+        if is_throttled("login", username) or is_throttled("login-ip", address):
             logger.info("Sign-in throttled", extra={"outcome": "throttled"})
-            return render(
+            return _throttled(
                 request,
                 "core/login.html",
                 {"form": form, "throttled": True},
-                status=429,
             )
         if form.is_valid():
             user = form.get_user()
@@ -110,6 +117,7 @@ def login_view(request: HttpRequest) -> HttpResponse:
             )
             return redirect(post_password_login_redirect(user))
         record_attempt("login", username)
+        record_attempt("login-ip", address)
         logger.info("Sign-in failed", extra={"outcome": "failure"})
     return render(request, "core/login.html", {"form": form})
 
@@ -134,15 +142,21 @@ class ThrottledPasswordResetView(PasswordResetView):
 
     def post(self, request, *args, **kwargs):
         email = request.POST.get("email", "")
-        if is_throttled("password_reset", email):
+        address = client_ip(request)
+        if is_throttled("password_reset", email) or is_throttled(
+            "password_reset-ip", address
+        ):
             logger.info("Password reset throttled", extra={"outcome": "throttled"})
-            return render(
+            response = render(
                 request,
                 self.template_name,
                 {"form": self.get_form(), "throttled": True},
                 status=429,
             )
+            response["Retry-After"] = "3600"
+            return response
         record_attempt("password_reset", email)
+        record_attempt("password_reset-ip", address)
         logger.info("Password reset requested", extra={"outcome": "requested"})
         return super().post(request, *args, **kwargs)
 
@@ -504,13 +518,13 @@ def mfa_verify(request: HttpRequest) -> HttpResponse:
     error = ""
     if request.method == "POST":
         subject = str(request.user.pk)
-        if is_throttled("mfa_verify", subject):
+        address = client_ip(request)
+        if is_throttled("mfa_verify", subject) or is_throttled("mfa-ip", address):
             logger.info("MFA verification throttled", extra={"outcome": "throttled"})
-            return render(
+            return _throttled(
                 request,
                 "core/mfa_verify.html",
                 {"error": "Too many attempts. Wait and try again.", "throttled": True},
-                status=429,
             )
         try:
             verify_mfa_token(
@@ -522,6 +536,7 @@ def mfa_verify(request: HttpRequest) -> HttpResponse:
         except ValidationError as exc:
             error = exc.messages[0]
             record_attempt("mfa_verify", subject)
+            record_attempt("mfa-ip", address)
             logger.info("MFA verification failed", extra={"outcome": "failure"})
         else:
             return redirect("core:home")

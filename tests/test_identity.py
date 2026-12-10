@@ -443,6 +443,12 @@ def test_login_sets_secure_cookies_and_post_requires_csrf():
         {"username": "satish", "password": ADMIN_PASSWORD},
     )
     assert logged_in.cookies["sessionid"]["secure"]
+    session_key = logged_in.cookies["sessionid"].value
+    assert len(session_key) == 40
+    assert session_key.islower()
+    policy = login_page.headers["Content-Security-Policy"]
+    assert "script-src" in policy
+    assert "nonce-" in policy
 
     protected = Client(enforce_csrf_checks=True)
     rejected = protected.post(
@@ -770,3 +776,41 @@ def test_admin_can_edit_a_user_name_role_manager_and_teams(client):
     )
     assert kept.status_code == 200
     assert User.objects.get(username="satish").role.key == "SUPER_ADMIN"
+
+
+def test_one_address_cannot_guess_unlimited_usernames(client):
+    complete_setup(client)
+    from core.services import record_attempt
+
+    for _ in range(30):
+        record_attempt("login-ip", "127.0.0.1")
+    blocked = client.post(
+        reverse("core:login"),
+        {"username": "someone-else", "password": "wrong-password-1"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "900"
+
+
+def test_names_reject_markup(client):
+    complete_setup(client)
+    client.post(
+        reverse("core:login"),
+        {"username": "satish", "password": ADMIN_PASSWORD},
+    )
+    _, standard = ensure_roles()
+    rejected = client.post(
+        reverse("core:user_create"),
+        {
+            "username": "riley",
+            "email": "riley@example.test",
+            "display_name": "<script>alert(1)</script>",
+            "timezone": "America/Los_Angeles",
+            "role": standard.pk,
+            "password": "another-strong-pass",
+            "password_confirmation": "another-strong-pass",
+            "team": Team.objects.create(name="West").pk,
+        },
+    )
+    assert rejected.status_code == 200
+    assert not User.objects.filter(username="riley").exists()

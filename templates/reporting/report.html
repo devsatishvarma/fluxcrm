@@ -111,8 +111,8 @@
       <button class="btn btn-outline-secondary" type="submit">Download CSV</button>
     </form>
   {% endif %}
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-  <script>
+  <script nonce="{{ csp_nonce }}" src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script nonce="{{ csp_nonce }}">
     var dataElement = document.getElementById("report-chart-data");
     var canvas = document.getElementById("report-chart");
     if (dataElement && canvas && window.Chart) {

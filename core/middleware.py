@@ -1,7 +1,8 @@
-"""Request correlation middleware."""
+"""Request correlation and response security headers."""
 
 import logging
 import re
+import secrets
 import time
 import uuid
 
@@ -49,6 +50,44 @@ class RequestIdMiddleware:
             return response
         finally:
             request_id_context.reset(token)
+
+
+class SecurityHeadersMiddleware:
+    """Content-Security-Policy and related headers on every response."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if not getattr(request, "csp_nonce", None):
+            request.csp_nonce = secrets.token_urlsafe(16)
+        response = self.get_response(request)
+        nonce = request.csp_nonce
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "base-uri 'self'; "
+            "object-src 'none'; "
+            "frame-ancestors 'none'; "
+            "form-action 'self'; "
+            "img-src 'self' data:; "
+            "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
+            "style-src 'self' "
+            f"'nonce-{nonce}' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+            "script-src 'self' "
+            f"'nonce-{nonce}' https://cdn.jsdelivr.net; "
+            "connect-src 'self'"
+        )
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        if request.is_secure():
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+        return response
 
 
 class AccessDenialMiddleware:

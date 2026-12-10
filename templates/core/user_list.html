@@ -70,7 +70,7 @@
                   </form>
                 {% endif %}
                 {% if account.mfa_enrolled %}
-                  <form class="d-inline" method="post" action="{% url 'core:user_clear_mfa' account.pk %}" onsubmit="return confirm('Clear authenticator for {{ account.display_name }}? They must enroll again at the next sign-in.');">
+                  <form class="d-inline" method="post" action="{% url 'core:user_clear_mfa' account.pk %}" data-confirm="Clear authenticator for this person? They must enroll again at the next sign-in.">
                     {% csrf_token %}
                     <button class="btn btn-outline-danger btn-sm" type="submit" title="Removes TOTP and backup codes so the user can enroll again.">Clear MFA</button>
                   </form>

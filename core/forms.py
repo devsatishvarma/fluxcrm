@@ -9,8 +9,15 @@ from django.contrib.auth.forms import AuthenticationForm, PasswordResetForm
 from django.core.exceptions import ValidationError
 
 from core.display import format_phone, format_whole
-from core.validation import clean_email, clean_phone
+from core.validation import clean_email, clean_person_name, clean_phone
 from identity.models import CompanySettings, Role, Team, User
+
+
+def _form_name(value):
+    try:
+        return clean_person_name(value)
+    except ValidationError as exc:
+        raise ValidationError(exc.messages) from exc
 
 
 def _form_phone(value):
@@ -100,6 +107,9 @@ class SetupForm(forms.Form):
 
     def clean_logo(self):
         return _validate_logo(self.cleaned_data.get("logo"))
+
+    def clean_admin_display_name(self):
+        return _form_name(self.cleaned_data["admin_display_name"])
 
     def clean(self):
         cleaned = super().clean()
@@ -275,6 +285,9 @@ class UserCreateForm(forms.Form):
         required=False,
     )
 
+    def clean_display_name(self):
+        return _form_name(self.cleaned_data["display_name"])
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["role"].queryset = Role.objects.order_by("name")
@@ -382,6 +395,9 @@ class UserEditForm(forms.Form):
                     "team": instance.team_id,
                 }
             )
+
+    def clean_display_name(self):
+        return _form_name(self.cleaned_data["display_name"])
 
     def clean_email(self):
         email, _domain = clean_email(self.cleaned_data["email"])

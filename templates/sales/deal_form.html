@@ -20,7 +20,7 @@
     {% include "crm/_form_fields.html" %}
     {% if form.choose_source %}
       {{ form.contact_options|json_script:"deal-contacts" }}
-      <script>
+      <script nonce="{{ csp_nonce }}">
         var linked = document.getElementById("id_linked_to");
         var lead = document.getElementById("id_lead");
         var account = document.getElementById("id_account");
@@ -97,7 +97,7 @@
     </div>
   </form>
   {% if deal %}
-    <script>
+    <script nonce="{{ csp_nonce }}">
       var probability = document.getElementById("id_probability");
       var reason = document.getElementById("id_probability_reason");
       if (probability && reason) {

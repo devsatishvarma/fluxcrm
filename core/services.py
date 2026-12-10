@@ -6,7 +6,6 @@ import secrets
 from datetime import timedelta
 
 from django.conf import settings
-from core.forms import GlidePasswordResetForm
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -14,12 +13,15 @@ from django.db.models import Q
 from django.utils import timezone
 
 from audit.models import AuditEvent
-from core.validation import clean_email, clean_phone
+from core.forms import GlidePasswordResetForm
+from core.validation import clean_email, clean_person_name, clean_phone
 from identity.models import AuthThrottle, CompanySettings, Role, User
 
 LOGIN_LIMIT = 5
+LOGIN_IP_LIMIT = 30
 LOGIN_WINDOW = timedelta(minutes=15)
 RESET_LIMIT = 5
+RESET_IP_LIMIT = 20
 RESET_WINDOW = timedelta(hours=1)
 
 logger = logging.getLogger(__name__)
@@ -458,9 +460,22 @@ def record_attempt(scope: str, subject: str):
     )
 
 
+def client_ip(request) -> str:
+    """The caller address. Forwarded headers count only when the proxy is trusted."""
+    if getattr(settings, "TRUST_PROXY_HEADERS", False):
+        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()[:64]
+    return (request.META.get("REMOTE_ADDR") or "")[:64]
+
+
 def is_throttled(scope: str, subject: str) -> bool:
     if scope in {"login", "mfa_verify"}:
         limit, window = LOGIN_LIMIT, LOGIN_WINDOW
+    elif scope in {"login-ip", "mfa-ip"}:
+        limit, window = LOGIN_IP_LIMIT, LOGIN_WINDOW
+    elif scope == "password_reset-ip":
+        limit, window = RESET_IP_LIMIT, RESET_WINDOW
     else:
         limit, window = RESET_LIMIT, RESET_WINDOW
     cutoff = timezone.now() - window
@@ -478,6 +493,8 @@ def update_role_grants(*, actor, role, permissions, request_id=""):
     from core.policy import require_action
 
     require_action(actor, "settings", "A")
+    if role.key == "SUPER_ADMIN" and not getattr(actor, "is_super_admin", False):
+        raise ValidationError("Only a Super Admin can change the Super Admin role.")
     before = {
         "grants_version": role.grants_version,
         "permissions": role.permissions,
@@ -523,9 +540,7 @@ def update_user(
         )
     if actor.pk == user.pk and role.key != user.role.key:
         raise ValidationError({"role": "You cannot change your own role."})
-    name = str(display_name or "").strip()
-    if not name:
-        raise ValidationError({"display_name": "Enter a name."})
+    name = clean_person_name(display_name)
     address, _domain = clean_email(email)
     if not address:
         raise ValidationError({"email": "Enter an email address."})
@@ -606,7 +621,7 @@ def save_team(*, actor, team, name, manager, member_ids, active, request_id=""):
     require_action(actor, "user", "A")
     creating = team.pk is None
     before = None if creating else _team_snapshot(team)
-    team.name = name.strip()
+    team.name = clean_person_name(name, field="name", limit=80)
     team.manager = manager
     team.active = active
     team.full_clean()

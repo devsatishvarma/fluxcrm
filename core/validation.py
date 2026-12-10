@@ -15,6 +15,7 @@ from core.taxonomy import active_keys, known_keys
 from identity.models import User
 
 EXTERNAL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_UNSAFE_TEXT = re.compile(r"[<>\"\\/=`{}]|[\x00-\x1f\x7f]")
 PHONE_MESSAGE = "Use (XXX) XXX-XXXX."
 MONEY_LIMIT = Decimal("9999999999999999.99")
 ADDRESS_LIMITS = {
@@ -24,6 +25,20 @@ ADDRESS_LIMITS = {
     "postal_code": 20,
     "country": 100,
 }
+
+
+def clean_person_name(value, *, field="display_name", limit=150):
+    """A person or team name. Rejects characters that can break out of a page."""
+    name = " ".join(str(value or "").split())
+    if not name:
+        raise ValidationError({field: "Enter a name."})
+    if len(name) > limit:
+        raise ValidationError({field: f"Use {limit} characters or fewer."})
+    if _UNSAFE_TEXT.search(name):
+        raise ValidationError(
+            {field: "Use letters, numbers, spaces, and . ' - only."}
+        )
+    return name
 
 
 def new_external_id():
