@@ -95,6 +95,8 @@ def _throttled(request, template, context):
 def login_view(request: HttpRequest) -> HttpResponse:
     if request.user.is_authenticated:
         return redirect("core:home")
+    if not request.session.session_key:
+        request.session["started"] = 1
     form = GlideLoginForm(request, data=request.POST or None)
     if request.method == "POST":
         username = request.POST.get("username", "")

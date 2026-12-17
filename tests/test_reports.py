@@ -1,7 +1,8 @@
 """Phase 7 report totals, scope, periods, and export audit."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.db import connection
@@ -9,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from accounts.services import create_account, create_contact
+from activities.services import create_activity, create_task
 from audit.models import AuditEvent
 from core.models import StageHistory
 from core.taxonomy import ensure_picklists
@@ -20,6 +22,7 @@ from reporting.services import (
     build_report,
     dashboard,
     detail_page,
+    last_week,
     local_today,
     report_csv,
 )
@@ -430,3 +433,172 @@ def test_confidence_follows_probability_and_deal_reports_are_grouped(client):
     body = reports.content.decode()
     assert "Deals by confidence" in body
     assert body.index("Leads") < body.index("Deals by stage")
+
+
+def test_team_activity_groups_the_reporting_line_and_downloads(client):
+    director = make_role_user("casey", "SALES_DIRECTOR")
+    rep = make_role_user("riley", "SALES_EXECUTIVE", manager=director)
+    outsider = make_role_user("quinn", "SALES_EXECUTIVE")
+    zone = ZoneInfo("America/Los_Angeles")
+    now = datetime.now(zone)
+    lead = _lead(director, "Northwind")
+    deal = _deal(director, title="Pilot expansion", lead=str(lead.pk))
+    create_activity(
+        actor=director,
+        data={
+            "activity_type": "MEETING",
+            "subject": "Director meeting",
+            "with_party": f"lead:{lead.pk}",
+            "body": "Director notes",
+            "occurred_at": now,
+        },
+        links=[{"kind": "deal", "id": deal.pk}],
+        request_id="test",
+    )
+    create_task(
+        actor=director,
+        data={
+            "title": "Director task",
+            "description": "Director task notes",
+            "due_at": now,
+        },
+        links=[{"kind": "deal", "id": deal.pk}],
+        request_id="test",
+    )
+    create_activity(
+        actor=director,
+        data={
+            "activity_type": "CALL",
+            "subject": "Pricing call",
+            "with_party": f"lead:{lead.pk}",
+            "body": "Asked for a proposal",
+            "occurred_at": now,
+            "owner": rep.pk,
+        },
+        links=[
+            {"kind": "lead", "id": lead.pk},
+            {"kind": "deal", "id": deal.pk},
+        ],
+        request_id="test",
+    )
+    create_task(
+        actor=director,
+        data={
+            "title": "Send proposal",
+            "description": "Include the pilot scope",
+            "due_at": now,
+            "owner": rep.pk,
+        },
+        links=[{"kind": "deal", "id": deal.pk}],
+        request_id="test",
+    )
+    previous_start, _previous_end = last_week(director)
+    create_activity(
+        actor=director,
+        data={
+            "activity_type": "EMAIL",
+            "subject": "Last week follow-up",
+            "with_party": f"lead:{lead.pk}",
+            "body": "Sent the agenda",
+            "occurred_at": datetime.combine(
+                previous_start + timedelta(days=2),
+                time(15, 0),
+                tzinfo=zone,
+            ),
+            "owner": rep.pk,
+        },
+        links=[{"kind": "lead", "id": lead.pk}],
+        request_id="test",
+    )
+    old_moment = now - timedelta(days=40)
+    create_activity(
+        actor=director,
+        data={
+            "activity_type": "NOTE",
+            "subject": "Old note",
+            "with_party": f"lead:{lead.pk}",
+            "body": "Earlier context",
+            "occurred_at": old_moment,
+            "owner": rep.pk,
+        },
+        links=[{"kind": "lead", "id": lead.pk}],
+        request_id="test",
+    )
+    outside_lead = _lead(outsider, "Elsewhere")
+    create_activity(
+        actor=outsider,
+        data={
+            "activity_type": "CALL",
+            "subject": "Hidden outreach",
+            "with_party": f"lead:{outside_lead.pk}",
+            "body": "Not this team",
+            "occurred_at": now,
+        },
+        links=[{"kind": "lead", "id": outside_lead.pk}],
+        request_id="test",
+    )
+    client.force_login(director)
+    page = client.get(reverse("reporting:detail", args=["team-activity"]))
+    assert page.status_code == 200
+    text = page.content.decode()
+    assert "Current week" in text
+    assert "Team activity and tasks" in text
+    assert "Deals" in text
+    assert "Leads" in text
+    assert "Pricing call" in text
+    assert "Director meeting" in text
+    assert "Director notes" in text
+    assert "Director task" in text
+    assert "Director task notes" in text
+    assert "Asked for a proposal" in text
+    assert "Send proposal" in text
+    assert "Include the pilot scope" in text
+    assert "Pilot expansion" in text
+    assert "Northwind" in text
+    assert "Last week follow-up" not in text
+    assert "Old note" not in text
+    assert "Hidden outreach" not in text
+    downloaded = client.post(
+        reverse("reporting:export", args=["team-activity"]),
+        {
+            "start": page.context["params"]["start"],
+            "end": page.context["params"]["end"],
+        },
+    )
+    assert downloaded.status_code == 200
+    assert "team-activity-" in downloaded["Content-Disposition"]
+    csv_text = downloaded.content.decode()
+    assert csv_text.splitlines()[0] == "Team activity and tasks"
+    assert "Deals" in csv_text
+    assert "Leads" in csv_text
+    assert "Activities" in csv_text
+    assert "Tasks" in csv_text
+    assert "Pricing call" in csv_text
+    assert "Asked for a proposal" in csv_text
+    previous = client.get(
+        reverse("reporting:detail", args=["team-activity"]),
+        {
+            "start": previous_start.isoformat(),
+            "end": (previous_start + timedelta(days=6)).isoformat(),
+        },
+    )
+    previous_text = previous.content.decode()
+    assert "Last week" in previous_text
+    assert "Last week follow-up" in previous_text
+    assert "Sent the agenda" in previous_text
+    assert "Pricing call" not in previous_text
+    custom = client.get(
+        reverse("reporting:detail", args=["team-activity"]),
+        {
+            "start": old_moment.date().isoformat(),
+            "end": old_moment.date().isoformat(),
+        },
+    )
+    custom_text = custom.content.decode()
+    assert "Selected dates" in custom_text
+    assert "Old note" in custom_text
+    assert "Earlier context" in custom_text
+    help_page = client.get(reverse("core:help"))
+    assert b"Team activity and tasks" in help_page.content
+    assert b"current week" in help_page.content
+    assert b"Download CSV" in help_page.content

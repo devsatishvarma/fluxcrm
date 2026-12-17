@@ -16,7 +16,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 
 from accounts.models import Account, Contact
-from activities.models import Activity, ActivityLink, Task
+from activities.models import Activity, ActivityLink, Task, TaskLink
 from activities.services import stale_days
 from audit.models import AuditEvent
 from core.access import activate_viewer_timezone, scoped
@@ -65,7 +65,10 @@ REPORT_GROUPS = (
     ),
     (
         "Activity",
-        (("activities", "Activity per rep"),),
+        (
+            ("activities", "Activity per rep"),
+            ("team-activity", "Team activity and tasks"),
+        ),
     ),
 )
 REPORTS = tuple(item for _title, items in REPORT_GROUPS for item in items)
@@ -192,6 +195,14 @@ RECORD_COLUMNS = {
             ("Owner and type", "detail"),
         ],
     ),
+    "team-activity": (
+        "Activity and tasks",
+        [
+            ("Record", "company"),
+            ("Item", "title"),
+            ("When, rep, and notes", "detail"),
+        ],
+    ),
     "contacts": (
         "Contacts",
         [
@@ -301,6 +312,18 @@ def parse_bounds(user, params):
 def current_quarter(user):
     start, following = quarter_containing(local_today(user), fiscal_start_month())
     return start, following - timedelta(days=1)
+
+
+def current_week(user):
+    """Monday through Sunday in the viewer's time zone."""
+    today = local_today(user)
+    start = today - timedelta(days=today.weekday())
+    return start, start + timedelta(days=6)
+
+
+def last_week(user):
+    start, _end = current_week(user)
+    return start - timedelta(days=7), start - timedelta(days=1)
 
 
 def _aware_range(user, start, end):
@@ -546,6 +569,8 @@ def build_report(user, key, params=None):
         raise KeyError(key)
     params = params or {}
     start, end = parse_bounds(user, params)
+    if key == "team-activity" and start is None and end is None:
+        start, end = current_week(user)
     builder = {
         "leads-by-stage": _leads_by_stage,
         "leads-by-source": _leads_by_source,
@@ -561,6 +586,7 @@ def build_report(user, key, params=None):
         "won-lost": _won_lost,
         "conversion": _conversion,
         "activities": _activities,
+        "team-activity": _team_activity,
         "contacts": _contacts,
     }[key]
     report = builder(user, start, end)
@@ -1323,9 +1349,9 @@ def _activity_companies(activity_ids, user):
         if model is Lead:
             found = {
                 lead.pk: lead.company_name
-                for lead in scoped(
-                    Lead.objects.filter(pk__in=object_ids), user
-                ).only("company_name")
+                for lead in scoped(Lead.objects.filter(pk__in=object_ids), user).only(
+                    "company_name"
+                )
             }
         elif model is Account:
             found = {
@@ -1366,9 +1392,7 @@ def _activities(user, start, end):
     if end_dt is not None:
         queryset = queryset.filter(occurred_at__lt=end_dt)
     activities = list(queryset.order_by("-occurred_at", "pk"))
-    companies = _activity_companies(
-        [activity.pk for activity in activities], user
-    )
+    companies = _activity_companies([activity.pk for activity in activities], user)
     type_labels = dict(Activity.Type.choices)
     owner_ids = {activity.owner_id for activity in activities}
     names = {
@@ -1418,6 +1442,277 @@ def _activities(user, start, end):
     }
 
 
+def _line_owner_ids(user):
+    """People in this report: the viewer and everyone who reports to them.
+
+    An executive grant already covers the company, so it is not narrowed
+    to one reporting line.
+    """
+    from core.policy import descendant_ids
+
+    if grant_for(user, "report").scope == "ALL":
+        return None
+    return {user.pk, *descendant_ids(user)}
+
+
+def _period_label(user, start, end):
+    if (start, end) == current_week(user):
+        return "Current week"
+    if (start, end) == last_week(user):
+        return "Last week"
+    return "Selected dates"
+
+
+def _stamp(moment):
+    if timezone.is_naive(moment):
+        moment = moment.replace(tzinfo=UTC)
+    return timezone.localtime(moment).strftime("%m-%d-%Y %I:%M %p")
+
+
+def _link_targets(link_model, parent_field, parent_ids, deal_type_id, lead_type_id):
+    grouped = defaultdict(lambda: {"deals": [], "leads": []})
+    if not parent_ids:
+        return grouped
+    links = link_model.objects.filter(**{f"{parent_field}__in": parent_ids}).only(
+        parent_field, "content_type_id", "object_id"
+    )
+    for link in links:
+        parent_id = getattr(link, parent_field)
+        if link.content_type_id == deal_type_id:
+            grouped[parent_id]["deals"].append(link.object_id)
+        elif link.content_type_id == lead_type_id:
+            grouped[parent_id]["leads"].append(link.object_id)
+    return grouped
+
+
+def _place_items(items, targets, deal_groups, lead_groups, other):
+    for item in items:
+        placed = False
+        links = targets.get(item["id"], {"deals": [], "leads": []})
+        for deal_id in links["deals"]:
+            group = deal_groups.get(deal_id)
+            if group is None:
+                continue
+            group[item["kind"]].append(item)
+            placed = True
+        for lead_id in links["leads"]:
+            group = lead_groups.get(lead_id)
+            if group is None:
+                continue
+            group[item["kind"]].append(item)
+            placed = True
+        if not placed:
+            other[item["kind"]].append(item)
+
+
+def _group_rows(groups):
+    rows = []
+    for group in groups:
+        if not group["activities"] and not group["tasks"]:
+            continue
+        rows.append(group)
+    return rows
+
+
+def _team_activity(user, start, end):
+    _zone(user)
+    this_week = current_week(user)
+    previous_week = last_week(user)
+    owner_ids = _line_owner_ids(user)
+    activities = scoped(Activity.objects.select_related("owner"), user)
+    tasks = scoped(Task.objects.select_related("owner"), user)
+    if owner_ids is not None:
+        activities = activities.filter(owner_id__in=owner_ids)
+        tasks = tasks.filter(owner_id__in=owner_ids)
+    start_dt, end_dt = _aware_range(user, start, end)
+    if start_dt is not None:
+        activities = activities.filter(occurred_at__gte=start_dt)
+        tasks = tasks.filter(due_at__gte=start_dt)
+    if end_dt is not None:
+        activities = activities.filter(occurred_at__lt=end_dt)
+        tasks = tasks.filter(due_at__lt=end_dt)
+    activity_rows = list(activities.order_by("occurred_at", "pk"))
+    task_rows = list(tasks.order_by("due_at", "pk"))
+    deal_type_id = ContentType.objects.get_for_model(Deal).pk
+    lead_type_id = ContentType.objects.get_for_model(Lead).pk
+    activity_links = _link_targets(
+        ActivityLink,
+        "activity_id",
+        [row.pk for row in activity_rows],
+        deal_type_id,
+        lead_type_id,
+    )
+    task_links = _link_targets(
+        TaskLink,
+        "task_id",
+        [row.pk for row in task_rows],
+        deal_type_id,
+        lead_type_id,
+    )
+    deal_ids = {
+        object_id
+        for links in (*activity_links.values(), *task_links.values())
+        for object_id in links["deals"]
+    }
+    lead_ids = {
+        object_id
+        for links in (*activity_links.values(), *task_links.values())
+        for object_id in links["leads"]
+    }
+    deals = {
+        deal.pk: deal
+        for deal in scoped(
+            Deal.objects.filter(pk__in=deal_ids),
+            user,
+        ).select_related("account", "lead", "converted_from_lead", "owner")
+    }
+    leads = {
+        lead.pk: lead
+        for lead in scoped(Lead.objects.filter(pk__in=lead_ids), user).select_related(
+            "owner"
+        )
+    }
+    type_labels = dict(Activity.Type.choices)
+    status_labels = dict(Task.Status.choices)
+    activity_items = [
+        {
+            "id": row.pk,
+            "kind": "activities",
+            "when": _stamp(row.occurred_at),
+            "type": type_labels.get(row.activity_type, row.activity_type),
+            "title": row.subject,
+            "rep": row.owner.display_name,
+            "notes": row.body,
+        }
+        for row in activity_rows
+    ]
+    task_items = [
+        {
+            "id": row.pk,
+            "kind": "tasks",
+            "when": _stamp(row.due_at),
+            "type": status_labels.get(row.status, row.status),
+            "title": row.title,
+            "rep": row.owner.display_name,
+            "notes": row.description,
+        }
+        for row in task_rows
+    ]
+    deal_groups = {
+        deal.pk: {
+            "heading": deal.title,
+            "company": _deal_company(deal),
+            "owner": deal.owner.display_name,
+            "activities": [],
+            "tasks": [],
+        }
+        for deal in deals.values()
+    }
+    lead_groups = {
+        lead.pk: {
+            "heading": f"{lead.first_name} {lead.last_name}".strip(),
+            "company": lead.company_name,
+            "owner": lead.owner.display_name,
+            "activities": [],
+            "tasks": [],
+        }
+        for lead in leads.values()
+    }
+    other = {"activities": [], "tasks": []}
+    _place_items(activity_items, activity_links, deal_groups, lead_groups, other)
+    _place_items(task_items, task_links, deal_groups, lead_groups, other)
+    deal_section = _group_rows(
+        sorted(
+            deal_groups.values(),
+            key=lambda group: (group["company"], group["heading"]),
+        )
+    )
+    lead_section = _group_rows(
+        sorted(
+            lead_groups.values(),
+            key=lambda group: (group["company"], group["heading"]),
+        )
+    )
+    sections = [
+        {"title": "Deals", "groups": deal_section},
+        {"title": "Leads", "groups": lead_section},
+    ]
+    if other["activities"] or other["tasks"]:
+        sections.append(
+            {
+                "title": "Not linked to a lead or a deal",
+                "groups": [
+                    {
+                        "heading": "Other activity and tasks",
+                        "company": "",
+                        "owner": "",
+                        "activities": other["activities"],
+                        "tasks": other["tasks"],
+                    }
+                ],
+            }
+        )
+    records = []
+    for section in sections:
+        for group in section["groups"]:
+            label = group["heading"]
+            if group["company"]:
+                label = f"{group['company']} · {group['heading']}"
+            for item in group["activities"]:
+                records.append(
+                    {
+                        "company": label,
+                        "title": f"Activity · {item['title']}",
+                        "detail": f"{item['when']} · {item['rep']} · {item['notes']}",
+                        "amount": None,
+                    }
+                )
+            for item in group["tasks"]:
+                records.append(
+                    {
+                        "company": label,
+                        "title": f"Task · {item['title']}",
+                        "detail": f"{item['when']} · {item['rep']} · {item['notes']}",
+                        "amount": None,
+                    }
+                )
+    scope_note = (
+        "This report includes your activities and tasks, and every rep's."
+        if owner_ids is None
+        else (
+            "This report includes your activities and tasks, "
+            "and those of the people who report to you."
+        )
+    )
+    return {
+        "title": "Team activity and tasks",
+        "note": scope_note,
+        "layout": "team-activity",
+        "period_label": _period_label(user, start, end),
+        "current_week_start": this_week[0],
+        "current_week_end": this_week[1],
+        "last_week_start": previous_week[0],
+        "last_week_end": previous_week[1],
+        "filename": (
+            f"team-activity-{start.isoformat()}-to-{end.isoformat()}.csv"
+            if start and end
+            else "team-activity.csv"
+        ),
+        "columns": [
+            ("Rep", "label"),
+            ("Activities", "activities"),
+            ("Tasks", "tasks"),
+        ],
+        "money_fields": [],
+        "rows": [],
+        "sections": sections,
+        "records": records,
+        "total": len(activity_rows) + len(task_rows),
+        "activity_count": len(activity_rows),
+        "task_count": len(task_rows),
+    }
+
+
 def _contacts(user, start, end):
     queryset = scoped(
         Contact.objects.select_related("account", "owner"),
@@ -1457,8 +1752,7 @@ def _contacts(user, start, end):
     return {
         "title": "Contacts",
         "note": (
-            "Each row is an account. The list below names the people "
-            "at those accounts."
+            "Each row is an account. The list below names the people at those accounts."
         ),
         "columns": [
             ("Account", "label"),
@@ -1480,8 +1774,71 @@ def _csv_cell(value):
     return text
 
 
+def _team_activity_csv(report):
+    """CSV with the report title, the period, and a section for each record."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow([report.get("title") or "Team activity and tasks"])
+    writer.writerow(
+        [
+            "Period",
+            report.get("period_label") or "",
+            "" if report.get("start") is None else report["start"].isoformat(),
+            "" if report.get("end") is None else report["end"].isoformat(),
+        ]
+    )
+    writer.writerow([report.get("note") or ""])
+    for section in report.get("sections") or []:
+        writer.writerow([])
+        writer.writerow([section["title"]])
+        if not section["groups"]:
+            writer.writerow(["None in this period."])
+            continue
+        for group in section["groups"]:
+            writer.writerow([])
+            heading = group["heading"]
+            if group.get("company"):
+                heading = f"{group['company']} — {group['heading']}"
+            writer.writerow([heading])
+            if group.get("owner"):
+                writer.writerow(["Owner", group["owner"]])
+            writer.writerow(["Activities"])
+            writer.writerow(["Date", "Type", "Subject", "Rep", "Notes"])
+            if group["activities"]:
+                for item in group["activities"]:
+                    writer.writerow(
+                        [
+                            _csv_cell(item["when"]),
+                            _csv_cell(item["type"]),
+                            _csv_cell(item["title"]),
+                            _csv_cell(item["rep"]),
+                            _csv_cell(item["notes"]),
+                        ]
+                    )
+            else:
+                writer.writerow(["None"])
+            writer.writerow(["Tasks"])
+            writer.writerow(["Due date", "Status", "Title", "Rep", "Notes"])
+            if group["tasks"]:
+                for item in group["tasks"]:
+                    writer.writerow(
+                        [
+                            _csv_cell(item["when"]),
+                            _csv_cell(item["type"]),
+                            _csv_cell(item["title"]),
+                            _csv_cell(item["rep"]),
+                            _csv_cell(item["notes"]),
+                        ]
+                    )
+            else:
+                writer.writerow(["None"])
+    return buffer.getvalue()
+
+
 def report_csv(report):
     """UTF-8 CSV of the report table, then the records behind it."""
+    if report.get("layout") == "team-activity":
+        return _team_activity_csv(report)
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     columns = report.get("columns") or []

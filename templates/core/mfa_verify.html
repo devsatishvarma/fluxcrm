@@ -11,8 +11,4 @@
     <input class="form-control" id="token" name="token" inputmode="numeric" autocomplete="one-time-code" required>
     <button class="btn btn-primary mt-3" type="submit">Continue</button>
   </form>
-  <form method="post" action="{% url 'core:logout' %}" class="mt-3">
-    {% csrf_token %}
-    <button class="btn btn-link" type="submit">Log out</button>
-  </form>
 {% endblock %}

@@ -19,6 +19,7 @@ from identity.models import AuthThrottle, CompanySettings, Role, User
 
 LOGIN_LIMIT = 5
 LOGIN_IP_LIMIT = 30
+AUTH_POST_LIMIT = 5
 LOGIN_WINDOW = timedelta(minutes=15)
 RESET_LIMIT = 5
 RESET_IP_LIMIT = 20
@@ -469,24 +470,31 @@ def client_ip(request) -> str:
     return (request.META.get("REMOTE_ADDR") or "")[:64]
 
 
-def is_throttled(scope: str, subject: str) -> bool:
+def _throttle_rule(scope: str):
     if scope in {"login", "mfa_verify"}:
-        limit, window = LOGIN_LIMIT, LOGIN_WINDOW
-    elif scope in {"login-ip", "mfa-ip"}:
-        limit, window = LOGIN_IP_LIMIT, LOGIN_WINDOW
-    elif scope == "password_reset-ip":
-        limit, window = RESET_IP_LIMIT, RESET_WINDOW
-    else:
-        limit, window = RESET_LIMIT, RESET_WINDOW
+        return LOGIN_LIMIT, LOGIN_WINDOW
+    if scope in {"login-ip", "mfa-ip"}:
+        return LOGIN_IP_LIMIT, LOGIN_WINDOW
+    if scope == "auth-post":
+        return AUTH_POST_LIMIT, LOGIN_WINDOW
+    if scope == "password_reset-ip":
+        return RESET_IP_LIMIT, RESET_WINDOW
+    return RESET_LIMIT, RESET_WINDOW
+
+
+def attempt_count(scope: str, subject: str) -> int:
+    _limit, window = _throttle_rule(scope)
     cutoff = timezone.now() - window
-    return (
-        AuthThrottle.objects.filter(
-            scope=scope,
-            subject_hash=_subject_hash(scope, subject),
-            attempted_at__gte=cutoff,
-        ).count()
-        >= limit
-    )
+    return AuthThrottle.objects.filter(
+        scope=scope,
+        subject_hash=_subject_hash(scope, subject),
+        attempted_at__gte=cutoff,
+    ).count()
+
+
+def is_throttled(scope: str, subject: str) -> bool:
+    limit, _window = _throttle_rule(scope)
+    return attempt_count(scope, subject) >= limit
 
 
 def update_role_grants(*, actor, role, permissions, request_id=""):

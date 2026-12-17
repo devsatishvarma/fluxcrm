@@ -109,6 +109,30 @@ def report_detail(request, report_key):
         )
     started = time.perf_counter()
     report = build_report(request.user, report_key, params)
+    params = {
+        "start": "" if report["start"] is None else report["start"].isoformat(),
+        "end": "" if report["end"] is None else report["end"].isoformat(),
+    }
+    if report.get("layout") == "team-activity":
+        elapsed = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "report.rendered %s %sms budget=%s",
+            report_key,
+            elapsed,
+            QUERY_BUDGET,
+        )
+        return render(
+            request,
+            "reporting/team_activity.html",
+            {
+                "report": report,
+                "report_key": report_key,
+                "can_export": can_export_reports(request.user),
+                "elapsed_ms": elapsed,
+                "query_budget": QUERY_BUDGET,
+                "params": params,
+            },
+        )
     page = detail_page(
         request.user,
         report_key,
@@ -161,5 +185,6 @@ def report_export(request, report_key):
     except PermissionDenied:
         return render(request, "crm/forbidden.html", status=403)
     response = HttpResponse(report_csv(report), content_type="text/csv; charset=utf-8")
-    response["Content-Disposition"] = f'attachment; filename="{report_key}.csv"'
+    filename = report.get("filename") or f"{report_key}.csv"
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response

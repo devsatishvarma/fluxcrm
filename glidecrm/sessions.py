@@ -6,16 +6,15 @@ the session table stores.
 """
 
 import secrets
-import string
 
 from django.contrib.sessions.backends.db import SessionStore as DatabaseSessionStore
-
-_KEY_ALPHABET = string.ascii_lowercase + string.digits
 
 
 class SessionStore(DatabaseSessionStore):
     def _get_new_session_key(self):
+        # 30 bytes is 40 characters and 240 bits. Mixed case stays distinct
+        # because the session key column uses a binary collation.
         while True:
-            session_key = "".join(secrets.choice(_KEY_ALPHABET) for _ in range(40))
-            if not self.exists(session_key):
+            session_key = secrets.token_urlsafe(30)
+            if len(session_key) == 40 and not self.exists(session_key):
                 return session_key

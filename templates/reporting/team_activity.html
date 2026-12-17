@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title }} · GlideCRM{% endblock %}
+{% block content %}
+  <p><a href="{% url 'reporting:dashboard' %}">Reports</a></p>
+  <h1>{{ report.title }}</h1>
+  <p>
+    {{ report.period_label }},
+    {{ report.start|date:"m-d-Y" }} through {{ report.end|date:"m-d-Y" }}.
+    Dates use your time zone.
+    {{ report.activity_count }} activities and {{ report.task_count }} tasks.
+  </p>
+  {% if report.note %}<p>{{ report.note }}</p>{% endif %}
+  <p>
+    <a class="btn btn-sm {% if report.period_label == 'Current week' %}btn-primary{% else %}btn-outline-primary{% endif %}" href="?start={{ report.current_week_start|date:'Y-m-d' }}&amp;end={{ report.current_week_end|date:'Y-m-d' }}">Current week</a>
+    <a class="btn btn-sm {% if report.period_label == 'Last week' %}btn-primary{% else %}btn-outline-primary{% endif %}" href="?start={{ report.last_week_start|date:'Y-m-d' }}&amp;end={{ report.last_week_end|date:'Y-m-d' }}">Last week</a>
+  </p>
+  <form class="row g-2 align-items-end mb-4" method="get">
+    <div class="col-md-3">
+      <label class="form-label" for="report-start">From</label>
+      <input class="form-control" id="report-start" name="start" type="date" value="{{ params.start }}">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="report-end">Through</label>
+      <input class="form-control" id="report-end" name="end" type="date" value="{{ params.end }}">
+    </div>
+    <div class="col-md-2">
+      <button class="btn btn-outline-primary" type="submit">Apply</button>
+    </div>
+  </form>
+  {% for section in report.sections %}
+    <h2>{{ section.title }}</h2>
+    {% if section.groups %}
+      {% for group in section.groups %}
+        <h3>
+          {% if group.company %}{{ group.company }} — {% endif %}{{ group.heading }}
+        </h3>
+        {% if group.owner %}<p>Owner: {{ group.owner }}</p>{% endif %}
+        <h4>Activities</h4>
+        {% if group.activities %}
+          <div class="table-responsive mb-3">
+            <table class="table">
+              <caption>Activities for {{ group.heading }}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Date</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Subject</th>
+                  <th scope="col">Rep</th>
+                  <th scope="col">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in group.activities %}
+                  <tr>
+                    <td>{{ item.when }}</td>
+                    <td>{{ item.type }}</td>
+                    <td>{{ item.title }}</td>
+                    <td>{{ item.rep }}</td>
+                    <td>{% if item.notes %}{{ item.notes|linebreaksbr }}{% else %}—{% endif %}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p>No activities in this period.</p>
+        {% endif %}
+        <h4>Tasks</h4>
+        {% if group.tasks %}
+          <div class="table-responsive mb-4">
+            <table class="table">
+              <caption>Tasks for {{ group.heading }}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Due date</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Title</th>
+                  <th scope="col">Rep</th>
+                  <th scope="col">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in group.tasks %}
+                  <tr>
+                    <td>{{ item.when }}</td>
+                    <td>{{ item.type }}</td>
+                    <td>{{ item.title }}</td>
+                    <td>{{ item.rep }}</td>
+                    <td>{% if item.notes %}{{ item.notes|linebreaksbr }}{% else %}—{% endif %}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p>No tasks in this period.</p>
+        {% endif %}
+      {% endfor %}
+    {% else %}
+      <p>None in this period.</p>
+    {% endif %}
+  {% endfor %}
+  {% if can_export %}
+    <form class="mt-3" method="post" action="{% url 'reporting:export' report_key %}">
+      {% csrf_token %}
+      <input type="hidden" name="start" value="{{ report.start|date:'Y-m-d' }}">
+      <input type="hidden" name="end" value="{{ report.end|date:'Y-m-d' }}">
+      <button class="btn btn-outline-secondary" type="submit">Download CSV</button>
+    </form>
+  {% endif %}
+{% endblock %}

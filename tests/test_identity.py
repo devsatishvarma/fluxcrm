@@ -445,10 +445,12 @@ def test_login_sets_secure_cookies_and_post_requires_csrf():
     assert logged_in.cookies["sessionid"]["secure"]
     session_key = logged_in.cookies["sessionid"].value
     assert len(session_key) == 40
-    assert session_key.islower()
+    assert all(character.isalnum() or character in "-_" for character in session_key)
     policy = login_page.headers["Content-Security-Policy"]
     assert "script-src" in policy
     assert "nonce-" in policy
+    assert "max-age=31536000" in login_page.headers["Strict-Transport-Security"]
+    assert login_page.cookies["sessionid"]["secure"]
 
     protected = Client(enforce_csrf_checks=True)
     rejected = protected.post(
@@ -792,6 +794,20 @@ def test_one_address_cannot_guess_unlimited_usernames(client):
     assert blocked.headers["Retry-After"] == "900"
 
 
+def test_auth_posts_without_a_csrf_token_are_rate_limited():
+    client = Client(enforce_csrf_checks=True)
+    last = None
+    for _ in range(6):
+        last = client.post(
+            reverse("core:login"),
+            {"username": "nobody", "password": "x"},
+        )
+    assert last is not None
+    assert last.status_code == 429
+    assert last.headers["Retry-After"] == "900"
+    assert last.headers["RateLimit-Limit"] == "5"
+
+
 def test_names_reject_markup(client):
     complete_setup(client)
     client.post(
@@ -812,5 +828,5 @@ def test_names_reject_markup(client):
             "team": Team.objects.create(name="West").pk,
         },
     )
-    assert rejected.status_code == 200
+    assert rejected.status_code == 422
     assert not User.objects.filter(username="riley").exists()

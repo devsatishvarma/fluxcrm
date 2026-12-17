@@ -162,6 +162,7 @@ def test_enroll_verify_and_backup_code_flow(client, mfa_on, totp_clock):
     bad = client.post(reverse("core:mfa_verify"), {"token": "000000"})
     assert bad.status_code == 200
     assert b"not valid" in bad.content
+    assert bad.content.count(b"Log out") == 1
     reset_mfa_throttle(User.objects.get(username="satish"))
     totp_clock.advance(30)
     device.refresh_from_db()
@@ -179,10 +180,14 @@ def test_enroll_verify_and_backup_code_flow(client, mfa_on, totp_clock):
     )
     from django_otp.plugins.otp_static.models import StaticToken
 
-    backup = StaticToken.objects.filter(
-        device__user__username="satish",
-        device__name="backup",
-    ).values_list("token", flat=True).first()
+    backup = (
+        StaticToken.objects.filter(
+            device__user__username="satish",
+            device__name="backup",
+        )
+        .values_list("token", flat=True)
+        .first()
+    )
     assert backup is not None
     assert backup.encode() in codes
     reset_mfa_throttle(User.objects.get(username="satish"))

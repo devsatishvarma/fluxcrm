@@ -1,0 +1,13 @@
+---
+description: Update in-app Help when a feature changes
+alwaysApply: true
+---
+
+# Update Help with new functionality
+
+When a change adds or changes something a person can do in GlideCRM, update `templates/core/help.html` in the same work.
+
+- Describe what the screen does, who it applies to, and how to use the new control.
+- Put the note in the existing section for that area, or add a short paragraph when the feature is distinct. Team activity and tasks is its own paragraph under Reports.
+- Keep the wording in the same plain style as the rest of Help.
+- A bug fix with no change in behavior does not need a Help edit.

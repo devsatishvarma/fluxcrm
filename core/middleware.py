@@ -63,7 +63,7 @@ class SecurityHeadersMiddleware:
             request.csp_nonce = secrets.token_urlsafe(16)
         response = self.get_response(request)
         nonce = request.csp_nonce
-        response.headers["Content-Security-Policy"] = (
+        policy = (
             "default-src 'self'; "
             "base-uri 'self'; "
             "object-src 'none'; "
@@ -75,19 +75,108 @@ class SecurityHeadersMiddleware:
             f"'nonce-{nonce}' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
             "script-src 'self' "
             f"'nonce-{nonce}' https://cdn.jsdelivr.net; "
+            "script-src-attr 'none'; "
             "connect-src 'self'"
         )
+        response.headers["Content-Security-Policy"] = policy
         response.headers["Permissions-Policy"] = (
             "camera=(), microphone=(), geolocation=()"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
-        if request.is_secure():
-            response.headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains"
-            )
+        response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        # Browsers ignore this on plain HTTP. Scanners still require the header.
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
         return response
+
+
+_AUTH_POST_PREFIXES = ("/login/", "/setup/", "/mfa/", "/password-reset/")
+_INPUT_LIMIT = 10000
+
+
+def _auth_post(request) -> bool:
+    return request.method == "POST" and request.path.startswith(_AUTH_POST_PREFIXES)
+
+
+def _rate_headers(response, remaining: int) -> None:
+    from core.services import AUTH_POST_LIMIT
+
+    response["RateLimit-Limit"] = str(AUTH_POST_LIMIT)
+    response["RateLimit-Remaining"] = str(max(0, remaining))
+    response["RateLimit-Reset"] = "900"
+
+
+class AuthRateLimitMiddleware:
+    """Limit anonymous sign-in posts before CSRF can turn them into 403s."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        from core.services import (
+            AUTH_POST_LIMIT,
+            attempt_count,
+            client_ip,
+            is_throttled,
+            record_attempt,
+        )
+
+        limited = _auth_post(request) and not request.user.is_authenticated
+        address = client_ip(request) if limited else ""
+        if limited and is_throttled("auth-post", address):
+            response = HttpResponse(
+                "Too many attempts. Wait and try again.",
+                status=429,
+                content_type="text/plain; charset=utf-8",
+            )
+            response["Retry-After"] = "900"
+            _rate_headers(response, 0)
+            return response
+        if limited:
+            record_attempt("auth-post", address)
+        response = self.get_response(request)
+        if limited:
+            remaining = AUTH_POST_LIMIT - attempt_count("auth-post", address)
+            _rate_headers(response, remaining)
+        return response
+
+
+def _rejected_input(value) -> bool:
+    text = value if isinstance(value, str) else str(value)
+    if "\x00" in text or "<" in text or ">" in text:
+        return True
+    return len(text) > _INPUT_LIMIT
+
+
+class RequestValidationMiddleware:
+    """Reject stored-markup characters before a view can save them."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if _rejected_input(request.path):
+            return _invalid()
+        for source in (request.GET, request.POST):
+            for key, values in source.lists():
+                rejected = _rejected_input(key) or any(
+                    _rejected_input(item) for item in values
+                )
+                if rejected:
+                    return _invalid()
+        return self.get_response(request)
+
+
+def _invalid() -> HttpResponse:
+    return HttpResponse(
+        "That input is not allowed.",
+        status=422,
+        content_type="text/plain; charset=utf-8",
+    )
 
 
 class AccessDenialMiddleware:
