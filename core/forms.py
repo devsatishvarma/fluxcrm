@@ -255,6 +255,22 @@ class GlidePasswordResetForm(PasswordResetForm):
         )
 
 
+USER_TIMEZONE_CHOICES = (
+    ("America/New_York", "Eastern Time (US)"),
+    ("America/Chicago", "Central Time (US)"),
+    ("America/Denver", "Mountain Time (US)"),
+    ("America/Phoenix", "Arizona (US)"),
+    ("America/Los_Angeles", "Pacific Time (US)"),
+    ("America/Anchorage", "Alaska Time (US)"),
+    ("America/Adak", "Aleutian Time (US)"),
+    ("Pacific/Honolulu", "Hawaii Time (US)"),
+    ("America/Puerto_Rico", "Atlantic Time (Puerto Rico and US Virgin Islands)"),
+    ("Pacific/Pago_Pago", "Samoa Time (American Samoa)"),
+    ("Pacific/Guam", "Chamorro Time (Guam and Northern Mariana Islands)"),
+    ("Asia/Kolkata", "India Standard Time"),
+)
+
+
 class UserCreateForm(forms.Form):
     username = forms.CharField(max_length=150)
     email = forms.EmailField(
@@ -271,7 +287,12 @@ class UserCreateForm(forms.Form):
         ),
     )
     display_name = forms.CharField(max_length=150)
-    timezone = forms.CharField(max_length=64, initial="America/Los_Angeles")
+    timezone = forms.ChoiceField(
+        label="Time zone",
+        choices=USER_TIMEZONE_CHOICES,
+        initial="America/Los_Angeles",
+        widget=forms.Select(attrs={"class": "form-select"}),
+    )
     role = forms.ModelChoiceField(queryset=Role.objects.none())
     manager = forms.ModelChoiceField(queryset=User.objects.none(), required=False)
     send_invitation = forms.BooleanField(

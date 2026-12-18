@@ -808,6 +808,54 @@ def test_auth_posts_without_a_csrf_token_are_rate_limited():
     assert last.headers["RateLimit-Limit"] == "5"
 
 
+def test_new_user_timezone_is_a_us_and_india_list(client):
+    complete_setup(client)
+    client.post(
+        reverse("core:login"),
+        {"username": "satish", "password": ADMIN_PASSWORD},
+    )
+    page = client.get(reverse("core:user_create"))
+    assert page.status_code == 200
+    html = page.content.decode()
+    assert "<select" in html
+    assert 'name="timezone"' in html
+    assert 'value="America/Los_Angeles" selected' in html
+    assert "Pacific Time (US)" in html
+    assert "India Standard Time" in html
+    assert "Europe/London" not in html
+    _, standard = ensure_roles()
+    rejected = client.post(
+        reverse("core:user_create"),
+        {
+            "username": "quinn",
+            "email": "quinn@example.test",
+            "display_name": "Quinn",
+            "timezone": "Europe/London",
+            "role": standard.pk,
+            "password": "another-strong-pass",
+            "password_confirmation": "another-strong-pass",
+        },
+    )
+    assert rejected.status_code == 200
+    assert not User.objects.filter(username="quinn").exists()
+    created = client.post(
+        reverse("core:user_create"),
+        {
+            "username": "quinn",
+            "email": "quinn@example.test",
+            "display_name": "Quinn",
+            "timezone": "Asia/Kolkata",
+            "role": standard.pk,
+            "password": "another-strong-pass",
+            "password_confirmation": "another-strong-pass",
+        },
+    )
+    assert created.status_code == 302
+    assert User.objects.get(username="quinn").timezone == "Asia/Kolkata"
+    help_page = client.get(reverse("core:help"))
+    assert b"US and India zones" in help_page.content
+
+
 def test_names_reject_markup(client):
     complete_setup(client)
     client.post(
