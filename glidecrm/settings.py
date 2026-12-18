@@ -17,7 +17,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.0"
+APP_VERSION = "2.5"
 
 
 def env_bool(name: str, default: bool = False) -> bool:

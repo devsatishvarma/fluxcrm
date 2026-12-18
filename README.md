@@ -1,6 +1,6 @@
 # glidecrm
 
-Version 2.0. A self-hosted CRM for Infoshare Systems, designed for up to 50 users and
+Version 2.5. A self-hosted CRM for Infoshare Systems, designed for up to 50 users and
 approximately 500,000 records without a platform rewrite.
 
 ## Project documents

@@ -86,7 +86,7 @@ def test_password_reset_stays_hidden_until_email_is_enabled(client):
     login_page = client.get(reverse("core:login"))
     assert login_page.status_code == 200
     assert b"Reset password" not in login_page.content
-    assert b"version 2.0" in login_page.content
+    assert b"version 2.5" in login_page.content
     assert client.get(reverse("core:password_reset")).status_code == 404
 
 

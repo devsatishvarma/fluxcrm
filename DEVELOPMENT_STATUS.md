@@ -11,8 +11,8 @@
 - **Phase completion:** Phase 10A: 5/5. Phase 10B: 6/6. Phase 10C: 7/7 (mocked Graph). Phase 10 overall still excluded from MVP %.
 - **Planning baseline:** Complete
 - **Code baseline:** Tag `phase-9-baseline` and branch `baseline/phase-9`, at the GlideCRM sales-workflow commit.
-- **Product version:** 2.0. D-054 access, D-055 MFA (10B), and Graph outbound mail (10C) are implemented.
-- **Last updated:** 2026-11-23
+- **Product version:** 2.5. D-054 access, D-055 MFA (10B), and Graph outbound mail (10C) are implemented.
+- **Last updated:** 2026-12-18
 - **Last verified result:** `uv run pytest tests/test_graph_mail.py tests/test_activities.py` — 18 passed.
 
 ## Deferred phase gate — Phase 9
